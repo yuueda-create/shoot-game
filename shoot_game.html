@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>10本勝負！シンプル・シュートゲーム（通過判定改良版）</title>
+<style>
+  html, body { height: 100%; margin: 0; }
+  body {
+    display: flex; flex-direction: column; align-items: center; justify-content: flex-start;
+    background: #f5f7fb; font-family: system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif;
+    color: #222;
+  }
+  header { width: 100%; max-width: 900px; padding: 12px 16px; box-sizing: border-box; }
+  h1 { font-size: 20px; margin: 0 0 6px; }
+  .hud {
+    display: flex; gap: 12px; flex-wrap: wrap; align-items: center;
+    font-size: 14px; margin-top: 6px;
+  }
+  .pill { background: #fff; border: 1px solid #e2e8f0; padding: 6px 10px; border-radius: 999px; }
+  button {
+    appearance: none; border: 1px solid #1f7aec; background: #2b86ff; color: #fff;
+    border-radius: 8px; padding: 8px 12px; font-weight: 600; cursor: pointer;
+  }
+  button.secondary { background: #fff; color: #1f2937; border-color: #cbd5e1; }
+  #wrap { width: 100%; max-width: 900px; padding: 8px 16px 24px; box-sizing: border-box; }
+  canvas { width: 100%; height: auto; background: linear-gradient(#bcd7ff, #e8f0ff); border: 1px solid #d4def0; border-radius: 10px; display: block; }
+  .hint { font-size: 13px; color: #475569; margin-top: 8px; }
+  .footer { font-size: 12px; color: #64748b; margin-top: 10px; }
+</style>
+</head>
+<body>
+  <header>
+    <h1>10本勝負！シンプル・シュートゲーム（通過判定改良版）</h1>
+    <div class="hud">
+      <div class="pill">スコア：<span id="score">0</span></div>
+      <div class="pill">残り本数：<span id="shotsLeft">10</span>/10</div>
+      <div class="pill">ドラッグで角度・強さ → 指を離してシュート！</div>
+      <button id="btnNew" class="secondary">ニューゲーム</button>
+    </div>
+  </header>
+
+  <div id="wrap">
+    <canvas id="game" width="900" height="520" aria-label="バスケットボール・シュートゲーム"></canvas>
+    <div class="hint">PC：マウスでドラッグ & リリース／スマホ：指でドラッグ & リリース。<br>狙い線の長さ＝パワー、向き＝角度。</div>
+    <div class="footer">10本打ち終わると結果が表示されます。</div>
+  </div>
+
+<script>
+(() => {
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const scoreEl = document.getElementById('score');
+  const shotsLeftEl = document.getElementById('shotsLeft');
+  const btnNew = document.getElementById('btnNew');
+
+  const W = canvas.width;
+  const H = canvas.height;
+
+  const gravity = 0.5;
+  const air = 0.995;
+  const bounce = 0.6;
+  const rimY = 240;
+  const rimW = 72;
+  const rimX = W - 220;
+  const backboardX = rimX + rimW/2 + 10;
+  const groundY = H - 40;
+  const startX = 110;
+  const startY = groundY - 18;
+
+  const rimLeft = { x: rimX - rimW/2, y: rimY };
+  const rimRight = { x: rimX + rimW/2, y: rimY };
+
+  let state = {
+    score: 0,
+    shotsLeft: 10,
+    aiming: false,
+    aimFrom: {x: startX, y: startY},
+    aimTo:   {x: startX, y: startY},
+    ball: null,
+    shotScored: false,
+    gameOver: false,
+    lastWasAboveRim: false,
+  };
+
+  function resetBall() {
+    state.ball = {
+      x: startX, y: startY,
+      vx: 0, vy: 0,
+      r: 12,
+      active: false,
+      settledFrames: 0
+    };
+    state.shotScored = false;
+    state.lastWasAboveRim = true;
+  }
+
+  function newGame() {
+    state.score = 0;
+    state.shotsLeft = 10;
+    state.gameOver = false;
+    scoreEl.textContent = state.score;
+    shotsLeftEl.textContent = state.shotsLeft;
+    resetBall();
+  }
+
+  function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+
+  function shoot(vx, vy) {
+    if (state.gameOver || state.shotsLeft <= 0) return;
+    state.ball.vx = vx;
+    state.ball.vy = vy;
+    state.ball.active = true;
+    state.aiming = false;
+    state.shotsLeft--;
+    shotsLeftEl.textContent = state.shotsLeft;
+  }
+
+  function line(p1, p2) {
+    ctx.beginPath();
+    ctx.moveTo(p1.x, p1.y);
+    ctx.lineTo(p2.x, p2.y);
+    ctx.stroke();
+  }
+
+  function drawCourt() {
+    ctx.fillStyle = '#d6e3f8';
+    ctx.fillRect(0, groundY, W, H - groundY);
+
+    ctx.beginPath();
+    ctx.strokeStyle = '#c0d3f7';
+    ctx.lineWidth = 2;
+    ctx.arc(startX, groundY, 180, -Math.PI, -Math.PI*0.05);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#8e9bb2';
+    ctx.lineWidth = 8;
+    line({x: backboardX+10, y: rimY-40}, {x: backboardX+10, y: groundY});
+
+    ctx.fillStyle = '#ffffff';
+    ctx.strokeStyle = '#b8c2d3';
+    ctx.lineWidth = 3;
+    ctx.fillRect(backboardX - 8, rimY - 60, 16, 120);
+    ctx.strokeRect(backboardX - 8, rimY - 60, 16, 120);
+
+    ctx.strokeStyle = '#ff6b6b';
+    ctx.lineWidth = 4;
+    line(rimLeft, rimRight);
+
+    // Rim endpoints (for visualization)
+    ctx.beginPath();
+    ctx.fillStyle = '#ff6b6b';
+    ctx.arc(rimLeft.x, rimLeft.y, 4, 0, Math.PI*2);
+    ctx.arc(rimRight.x, rimRight.y, 4, 0, Math.PI*2);
+    ctx.fill();
+  }
+
+  function drawBall(b) {
+    ctx.beginPath();
+    ctx.fillStyle = '#ff8c00';
+    ctx.strokeStyle = '#bd5c00';
+    ctx.lineWidth = 2;
+    ctx.arc(b.x, b.y, b.r, 0, Math.PI*2);
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  function reflectCircle(b, cx, cy) {
+    const dx = b.x - cx;
+    const dy = b.y - cy;
+    const dist = Math.hypot(dx, dy);
+    const overlap = b.r + 6 - dist;
+    if (overlap > 0) {
+      const nx = dx / dist;
+      const ny = dy / dist;
+      b.x += nx * overlap;
+      b.y += ny * overlap;
+      const dot = b.vx * nx + b.vy * ny;
+      b.vx -= 2 * dot * nx * 0.8;
+      b.vy -= 2 * dot * ny * 0.8;
+    }
+  }
+
+  function physicsStep() {
+    const b = state.ball;
+    if (!b.active) return;
+
+    b.vy += gravity;
+    b.vx *= air;
+    b.vy *= air;
+    b.x += b.vx;
+    b.y += b.vy;
+
+    if (b.y + b.r > groundY) {
+      b.y = groundY - b.r;
+      b.vy = -Math.abs(b.vy) * bounce;
+      b.vx *= 0.8;
+      if (Math.abs(b.vy) < 1.2 && Math.abs(b.vx) < 0.8) b.settledFrames++; else b.settledFrames = 0;
+    }
+
+    if (b.x - b.r < 0) { b.x = b.r; b.vx = Math.abs(b.vx) * 0.8; }
+    if (b.x + b.r > W) { b.x = W - b.r; b.vx = -Math.abs(b.vx) * 0.8; }
+
+    if (b.x + b.r > backboardX - 8 && b.y > rimY - 60 && b.y < rimY + 60) {
+      b.x = backboardX - 8 - b.r;
+      b.vx = -Math.abs(b.vx) * 0.6;
+    }
+
+    // Rim collisions (small circles at endpoints)
+    reflectCircle(b, rimLeft.x, rimLeft.y);
+    reflectCircle(b, rimRight.x, rimRight.y);
+
+    // Score detection (passes through between rims)
+    const wasAbove = state.lastWasAboveRim;
+    const isAbove = (b.y - b.r/2) < rimY;
+    const isFalling = b.vy > 0;
+    if (!state.shotScored && wasAbove && !isAbove && isFalling &&
+        b.x > rimLeft.x + b.r && b.x < rimRight.x - b.r) {
+      state.shotScored = true;
+      state.score++;
+      scoreEl.textContent = state.score;
+      flash(180);
+    }
+    state.lastWasAboveRim = isAbove;
+
+    if (b.settledFrames > 18 || (b.y >= groundY - b.r - 0.5 && Math.abs(b.vx) < 0.1 && Math.abs(b.vy) < 0.1)) {
+      if (state.shotsLeft === 0) state.gameOver = true;
+      resetBall();
+    }
+  }
+
+  let flashFrames = 0;
+  function flash(n) { flashFrames = n; }
+  function drawFlash() {
+    if (flashFrames > 0) {
+      const a = Math.min(0.25, flashFrames/300);
+      ctx.fillStyle = `rgba(255,255,0,${a})`;
+      ctx.fillRect(0,0,W,H);
+      flashFrames -= 12;
+    }
+  }
+
+  function drawAim() {
+    if (!state.aiming) return;
+    ctx.save();
+    ctx.lineWidth = 2;
+    ctx.setLineDash([8, 6]);
+    ctx.strokeStyle = '#0f172a';
+    line(state.aimFrom, state.aimTo);
+    ctx.restore();
+  }
+
+  function render() {
+    ctx.clearRect(0,0,W,H);
+    drawCourt();
+    drawAim();
+    drawBall(state.ball);
+    drawFlash();
+    if (state.gameOver) {
+      ctx.save();
+      ctx.fillStyle = 'rgba(0,0,0,0.5)';
+      ctx.fillRect(0,0,W,H);
+      ctx.fillStyle = '#fff';
+      ctx.textAlign = 'center';
+      ctx.font = '28px system-ui';
+      ctx.fillText(`結果：${state.score} / 10 本`, W/2, H/2 - 10);
+      ctx.font = '18px system-ui';
+      ctx.fillText('「ニューゲーム」で再スタート', W/2, H/2 + 26);
+      ctx.restore();
+    }
+  }
+
+  function loop() { physicsStep(); render(); requestAnimationFrame(loop); }
+
+  function startAim(x, y) {
+    if (state.gameOver || state.ball.active) return;
+    state.aiming = true;
+    state.aimFrom = {x: state.ball.x, y: state.ball.y};
+    state.aimTo = {x, y};
+  }
+  function moveAim(x, y) { if (state.aiming) state.aimTo = {x, y}; }
+  function endAim() {
+    if (!state.aiming) return;
+    const dx = state.aimFrom.x - state.aimTo.x;
+    const dy = state.aimFrom.y - state.aimTo.y;
+    const dist = clamp(Math.hypot(dx, dy), 0, 200);
+    const power = dist * 0.18;
+    const angle = Math.atan2(dy, dx);
+    const vx = Math.cos(angle) * power;
+    const vy = Math.sin(angle) * power;
+    shoot(vx, vy);
+  }
+
+  canvas.addEventListener('mousedown', (e) => {
+    const rect = canvas.getBoundingClientRect();
+    startAim((e.clientX - rect.left) * (canvas.width/rect.width),
+             (e.clientY - rect.top) * (canvas.height/rect.height));
+  });
+  canvas.addEventListener('mousemove', (e) => {
+    const rect = canvas.getBoundingClientRect();
+    moveAim((e.clientX - rect.left) * (canvas.width/rect.width),
+            (e.clientY - rect.top) * (canvas.height/rect.height));
+  });
+  window.addEventListener('mouseup', endAim);
+
+  canvas.addEventListener('touchstart', (e) => {
+    const t = e.touches[0];
+    const rect = canvas.getBoundingClientRect();
+    startAim((t.clientX - rect.left) * (canvas.width/rect.width),
+             (t.clientY - rect.top) * (canvas.height/rect.height));
+    e.preventDefault();
+  }, {passive:false});
+  canvas.addEventListener('touchmove', (e) => {
+    const t = e.touches[0];
+    const rect = canvas.getBoundingClientRect();
+    moveAim((t.clientX - rect.left) * (canvas.width/rect.width),
+            (t.clientY - rect.top) * (canvas.height/rect.height));
+    e.preventDefault();
+  }, {passive:false});
+  canvas.addEventListener('touchend', (e) => { endAim(); e.preventDefault(); }, {passive:false});
+
+  btnNew.addEventListener('click', newGame);
+  newGame(); loop();
+})();
+</script>
+</body>
+</html>
